@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/Solution Items/">
+    <File Path=".env" />
+    <File Path="CLAUDE.md" />
+    <File Path="docker-compose.yml" />
+  </Folder>
+  <Project Path="BarberShop.Tests/BarberShop.Tests.csproj" />
+  <Project Path="BarberShop/BarberShop.csproj" />
+</Solution>

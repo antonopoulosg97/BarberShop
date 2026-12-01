@@ -1,0 +1,235 @@
+# BarberShop – Booking API
+
+Portfolio project: ASP.NET Core Web API (.NET 10, controllers) for booking appointments at a barbershop.
+
+## How we work
+
+- **The user writes the code.** Claude explains, answers questions and reviews. Claude does not write, scaffold or change code files unless explicitly asked to.
+- **No action without consent.** Before running any command or action (build, docker, dotnet ef, git, editing files), Claude says what it wants to do and why, and waits for an explicit "yes". Approval covers only that specific action.
+  - **Exception:** reading files inside this project needs no permission (user's decision).
+- Communicate with the user in English.
+- The user is a junior developer (no professional experience yet). Explanations must be ones the user can defend in a job interview.
+- **One step at a time, analysed fully:** the step we are working on is analysed completely (consequences, what can go wrong). Topics from future steps are not opened.
+- **No unnecessary complexity (YAGNI).** Do not propose layers, files or abstractions "for the future". Give one clear recommendation, not a list of options.
+- In reviews, comment only on what has been written, not as if it were finished. Re-read the file before repeating a suggestion.
+- **Code suggestions are always shown as a diff** (```diff block: `+` green = added, `-` red = removed, unchanged lines for context). Shown in the chat only. Applying them to a file needs its own explicit "yes" ("do it for me" is not a yes).
+- Never show passwords from `.env` / secrets in the chat.
+
+## Scope
+
+- CRUD for barbers, customers and treatments.
+- Calculation of available slots and appointment booking without double bookings.
+- Confirmation/cancellation emails.
+- **No login/JWT** (on purpose, authentication is shown in another project of the user). Mention this in the README.
+- Database in Docker (docker-compose only for the database, the API runs locally). The future API service and the database healthcheck exist as comments in `docker-compose.yml`.
+
+## Tables
+
+| Table | Fields | Relationships |
+|---|---|---|
+| Barbers | Id, Firstname, Lastname, IsDeleted | 1:N WorkingHours, TimeOffs, Appointments, Slots · N:N Treatments |
+| Customers | Id, Firstname, Lastname, Email, PhoneNumber, IsDeleted | 1:N Appointments |
+| Treatments | Id, Name, Description, Price (decimal 6,2), DurationMin, IsDeleted | 1:N Appointments · N:N Barbers |
+| BarbersTreatments | BarberId, TreatmentId (composite PK) | EF automatic join table (no class) |
+| WorkingHours | Id, BarberId, DayOfWeek, StartTime, EndTime (TimeOnly) | N:1 Barber |
+| ShopHours | Id (int), DayOfWeek, OpenTime, CloseTime | – (seed) |
+| Holidays | Id (int), Name, Month, Day | – (seed) |
+| TimeOffs | Id, BarberId, StartDate, EndDate (DateOnly), Reason | N:1 Barber |
+| Appointments | Id, BarberId, CustomerId, TreatmentId, Status (enum stored as string) | 1:N Slots |
+| Slots | Id, AppointmentId, BarberId, Start (DateTime) | N:1 Appointment (Cascade), N:1 Barber |
+
+### Constraints (all explicitly named)
+- `UQ_Slots_BarberId_Start`: prevents double bookings at database level (and overlaps too, since every appointment is split into 15' slots).
+- `UQ_WorkingHours_BarberId_DayOfWeek`, `UQ_ShopHours_DayOfWeek`, `UQ_Holidays_Month_Day`.
+- `UQ_Customers_Email` with filter `[IsDeleted] = 0` (a deleted customer does not "hold" the email).
+- Check: `CK_TimeOffs_EndDate_StartDate` (`>=`), `CK_WorkingHours_EndTime_StartTime` (`>`), `CK_Treatments_Price` (`> 0`), `CK_Treatments_DurationMin` (`> 0`).
+- All FKs are `NoAction`, except Slots → Appointments and the join table (`Cascade`).
+- Naming: `FK_<Table>_<Target>_<Col>`, `IX_` for plain indexes, `UQ_` for unique, `CK_` for check.
+
+## Design decisions
+
+- **BaseEntity** (abstract): `Guid Id`, `DateTime CreatedAt`, `DateTime? UpdatedAt`. Inherited by the entities managed through the API. Exceptions: the join table, Slot (its own `Guid Id`), Holiday and ShopHours (`int Id`, static seed data, no audit and no IDOR protection needed).
+  - Only `Guid Id`, for IDOR protection since there is no login. EF generates a sequential Guid on `Add()`, so **no** `Guid.NewGuid()`.
+  - Auditing by overriding `SaveChanges` (4 overloads) → `ApplyAuditInfo()`: `Added` → `CreatedAt`, `Modified` → `UpdatedAt` (UTC). `UpdatedAt` stays `null` until the first change.
+- **Soft delete** with `bool IsDeleted` on Barber, Treatment, Customer (not on BaseEntity).
+  - In `ApplyAuditInfo`, `case Deleted`: if the entity has a property `nameof(Barber.IsDeleted)` (checked with `entry.Metadata.FindProperty`), `Remove()` becomes `Modified` + `IsDeleted = true` + `UpdatedAt`. Other entities are deleted normally.
+  - **No** Global Query Filter (because of the required relationships from Appointment). Explicit `.Where(x => !x.IsDeleted)` where needed.
+- **Treatments:** one treatment per appointment. Combinations are separate package treatments.
+- **Working hours:** fixed weekly schedule per barber (DayOfWeek), within ShopHours. Closed day = no row.
+- **Deleting or shortening working hours** (user's decision): the barber's future Booked appointments on that weekday that fall outside the new hours are cancelled (Status = Cancelled, slots deleted), in the same `SaveChanges` as the working-hours change. Emails after the save. Reuses the "cancel and notify" logic, like TimeOff. Implemented in `WorkingHoursService` after step 3 (cancel).
+- **ShopHours (seed):** Tuesday–Friday alternating 8–18 / 10–20, Saturday 8–16, Sunday 8–14, Monday closed.
+
+## API architecture
+
+- **Controller → Service → `BarberContext`. No repositories** (the DbContext is already a Unit of Work and the DbSets are repositories). Complex queries via extension methods on `IQueryable` or private methods in the service. Small services with a single responsibility (e.g. `HolidayService`, `AvailabilityService`, `AppointmentService`).
+- **DTOs:** folder `DTO/` (flat, no subfolders), suffix `DTO` (user's choice). One `<Entity>UpsertDTO` for create and update when the fields are the same, plus `<Entity>ReadDTO`. No Id in the Upsert DTO (EF sets the record's Id, on update it comes from the URL). Ids of **other** records (e.g. `BarberId` on an appointment) are included normally. The ReadDTO contains no `IsDeleted`, audit fields or navigations. Validations match the database limits.
+- **Mapping:** AutoMapper, profile in `Configuration/`. Collections (`List<Entity> → List<ReadDTO>`) need no extra map.
+- **Pagination:** only for collections that grow without limit (Customers). Small bounded catalogs (Treatments, Barbers) return a plain list. Generic wrapper `Core/PaginatedResult<T>` (`Data`, `TotalRecords`, `PageNumber`, `PageSize`, computed `TotalPages`), built with its constructor (not AutoMapper).
+- **Enums:** folder `Enums/`. All enums start at 1 (user's choice), so 0 is never a valid value. Exception: the built-in `System.DayOfWeek` (Sunday = 0), since the rule is for our own enums.
+  - `JsonStringEnumConverter` registered **globally** in `Program.cs`: `AddControllers().AddJsonOptions(...)` (real JSON of requests/responses) **and** `ConfigureHttpJsonOptions(...)` (OpenAPI schema / Swagger dropdowns). Both are needed: the MVC options alone don't change the OpenAPI document. No per-enum attributes. Requests still accept numbers; query binding accepts names and numbers.
+  - Swagger UI lists `null` for nullable enums and sends the literal `sortBy=null` → 400. Correct API behaviour; choose `--` to omit the parameter.
+- **Query parameters:** marked explicitly with `[FromQuery]` (user's choice: the source is visible and does not depend on `[ApiController]` inference), on every query parameter. Limits with `[Range]` on the action parameters → automatic 400.
+- **Errors:** custom exceptions (`Exceptions/`) with abstract base `AppException` (`Code`, e.g. `"TreatmentNotFound"`): `EntityNotFoundException` (404), `EntityAlreadyExistsException` (409), `InvalidArgumentException` (400). Handled centrally by `Handlers/GlobalExceptionHandler` (`IExceptionHandler`) → `ProblemDetails` with `TraceId` and `Code`. Unexpected exceptions → 500 with a generic message. Booking will also need a `ConflictException`.
+
+## Slots
+
+- 15-minute grid, **a constant in code:** `public const int SlotMinutes = 15;` inside `Configuration/BookingOptions` (with a comment saying it is a constant, not a setting). Not in appsettings, because changing the grid while future appointments exist breaks overlap detection. Usage: `BookingOptions.SlotMinutes` (also in DTO `[Range]` attributes). **Final decision: do not reopen.**
+  - Rule: anything that can change without affecting stored data is a setting (appsettings). Anything structural to how data is stored is a constant.
+- Treatment `DurationMin` must be a multiple of `BookingOptions.SlotMinutes` (checked in the service → `InvalidArgumentException`).
+- Working hours `StartTime`/`EndTime` must be on the grid: `time.Minute % BookingOptions.SlotMinutes == 0` (private `IsOnSlotGrid` in `WorkingHoursService`). User's decision: seconds/milliseconds are not checked (clients send `HH:mm`). Known trade-off: `09:00:30` would pass.
+- **Only occupied** slots are stored in the database. Available slots are **calculated**.
+- The appointment's time is derived from its slots (min Start to max Start + 15'). Appointment has no Start/End/Duration.
+- `Slot.Start` is stored in **Greek local time** (like WorkingHours), not UTC. Audit fields stay UTC ("when it happened"); `Slot.Start` is "a time on the shop's clock". DST changes happen at 03:00–04:00 when the shop is closed. Booking must store it the same way.
+- An Appointment and its Slots are saved with a single `SaveChanges` (one transaction). On cancellation: Status = Cancelled and its slots are deleted.
+- Available slots algorithm (`GET /api/barbers/{id}/available-slots?date=&treatmentId=`):
+  1. Booking window check (from now + MinMinutesAhead, up to MaxDaysAhead).
+  2. Holiday? → empty list.
+  3. Barber on time off? → empty list.
+  4. That day's WorkingHours, 15' grid, minus occupied slots. Keep the start times where **all** required slots are free and within working hours.
+- The same checks also run in `POST /api/appointments` (never trust the client). If the unique index is violated (race condition), `DbUpdateException` → 409.
+
+## Holidays
+
+- Fixed (1/1, 6/1, 25/3, 1/5, 15/8, 28/10, 25/12, 26/12): seed data in Holiday (`HasData`, fixed Ids 1–8).
+- Movable: calculated from Orthodox Easter (Meeus Julian + 13 days for Julian → Gregorian, valid 1900–2099, no guard). Not stored.
+  - Five movable holidays (user's decision, Easter Sunday included because the shop is open on Sundays; Μεγάλο Σάββατο not included):
+    Καθαρά Δευτέρα (Easter − 48), Μεγάλη Παρασκευή (−2), Κυριακή του Πάσχα (0), Δευτέρα του Πάσχα (+1), Αγίου Πνεύματος (+50).
+- `IHolidayService` / `HolidayService`: **done**.
+  - `DateOnly GetOrthodoxEaster(int year)`: synchronous, pure calculation. `.AddDays(13)` (not `day + 13`) so month overflow is handled.
+  - `List<(DateOnly Date, string Name)> GetMovableHolidays(int year)`: synchronous, named tuple with the Greek name (string data; identifiers stay English). Easter is calculated once.
+  - `Task<bool> IsHolidayAsync(DateOnly date)`: movable first (in memory, `GetMovableHolidays(date.Year)`, no DB call), then fixed from the database (`AnyAsync` on Month + Day → `EXISTS`).
+  - Constructor takes `BarberContext` (only `IsHolidayAsync` uses it). Unit tests (2026 → 12/4, 2027 → 2/5).
+
+## Time off
+
+- Whole days only.
+- On creation: save the TimeOff, cancel the barber's Booked appointments in the range and delete their slots, all in one `SaveChanges`. Emails are sent **after** the save. An email failure does not undo the cancellation.
+- The "cancel appointment and notify" logic is written once and reused.
+
+## Settings (appsettings, Options pattern)
+
+```json
+"Booking": { "MaxDaysAhead": 14, "MinMinutesAhead": 30 }
+```
+- Class `Configuration/BookingOptions`: properties `MaxDaysAhead`, `MinMinutesAhead` (from appsettings, via `IOptions<BookingOptions>`) and the constant `const int SlotMinutes = 15` (not read from appsettings, binding ignores `const`).
+- Registered with `AddOptions<BookingOptions>().Bind(...).ValidateDataAnnotations().ValidateOnStart()` and `[Range]` on the properties (fail fast).
+- `appsettings.Development.json` contains only what differs (e.g. `MinMinutesAhead: 0`).
+- "Now" and "today" are calculated in Greek time, not server time.
+
+## Database and secrets
+
+- **SQL Server 2022** in Docker (`barbershop-db`, port 1433, volume `barbershop-data`). The `sa` password is in `.env` (`DB_PASSWORD`), which is not committed.
+- Database `Barber`, created by the `InitialCreate` migration.
+- **Two accounts (least privilege):**
+  - `sa`: only for migrations: `dotnet ef database update --connection "<sa connection string>"`. `migrations add` does not need a connection.
+  - `barber`: the API's user, with only `db_datareader` / `db_datawriter` on `Barber`. Connection string in **User Secrets** (`ConnectionStrings:DefaultConnection`).
+  - If the volume is deleted, the `barber` user must be recreated.
+  - Never call `Database.Migrate()` at startup (`barber` has no DDL rights).
+- When the API moves to Docker: `ConnectionStrings__DefaultConnection` as an environment variable in compose. User Secrets stay for F5.
+
+## Stack
+
+- .NET 10, EF Core 10.0.15 (SqlServer + Design), AutoMapper 17 (community license), Swagger UI (`Swashbuckle.AspNetCore.SwaggerUI` only) on top of the built-in OpenAPI document (`/openapi/v1.json`).
+- Email via `IEmailService` (MailKit, tested with Mailtrap).
+- xUnit for the slot and holiday logic.
+
+## Implementation status
+
+- Models, DbContext (constraints, seed, auditing, soft delete) and migration `InitialCreate`: **done and applied**.
+- Program.cs: `AddDbContext` (SqlServer), `AddScoped<ITreatmentService, TreatmentService>()`, `AddScoped<IBarberService, BarberService>()`, `AddScoped<ICustomerService, CustomerService>()`, `AddScoped<IWorkingHoursService, WorkingHoursService>()`, `AddScoped<IHolidayService, HolidayService>()`, `AddScoped<IAvailabilityService, AvailabilityService>()`, `AddSingleton(TimeProvider.System)`, `AddControllers().AddJsonOptions(JsonStringEnumConverter)` + `ConfigureHttpJsonOptions(JsonStringEnumConverter)`, `AddAutoMapper(cfg => cfg.LicenseKey = builder.Configuration["AutoMapper:LicenseKey"], typeof(MapperConfig))`, `AddExceptionHandler<GlobalExceptionHandler>`, `AddProblemDetails` (before `Build()`), `AddOptions<BookingOptions>().Bind().ValidateDataAnnotations().ValidateOnStart()`, `UseExceptionHandler()`, `MapOpenApi()` + `UseSwaggerUI` (`/swagger`, Development only).
+- Exceptions and GlobalExceptionHandler: done.
+- `BookingOptions`: `const int SlotMinutes = 15` plus `MaxDaysAhead`, `MinMinutesAhead` (`[Range]`). `appsettings.json` without `SlotMinutes`.
+- AutoMapper 17: profile `Configuration/MapperConfig` (`Treatment → TreatmentReadDTO`, `TreatmentUpsertDTO → Treatment`, `Barber → BarberReadDTO`, `BarberUpsertDTO → Barber`, `Customer → CustomerReadDTO`, `CustomerUpsertDTO → Customer`, `WorkingHours → WorkingHoursReadDTO`, `WorkingHoursUpsertDTO → WorkingHours`). Community license key in User Secrets (`AutoMapper:LicenseKey`), read in Program.cs. In Docker: `AutoMapper__LicenseKey` environment variable.
+- **Treatments: done.**
+  - DTOs: `TreatmentReadDTO` (Id, Name, Description, Price, DurationMin) and `TreatmentUpsertDTO` (validations: Name 2–50, Description ≤ 200, Price 0.01–9999.99, DurationMin `BookingOptions.SlotMinutes`–480).
+  - `ITreatmentService` / `TreatmentService`: async CRUD returning DTOs. Private `GetTreatmentAsync` (tracked, `!IsDeleted`, else `EntityNotFoundException`) and `ValidateDuration` (multiple of `SlotMinutes`, else `InvalidArgumentException`). Create uses `Map<Treatment>(dto)`, Update uses `Map(dto, treatment)` without `Update()`. Delete uses `Remove()` (soft delete via `ApplyAuditInfo`). GetAll uses `AsNoTracking()`, no pagination (small bounded catalog).
+  - `TreatmentsController` (`api/v1/treatments`): GET all, GET `{id:guid}`, POST → `201 CreatedAtAction`, PUT `{id:guid}` (full replace, not PATCH), DELETE → `204`. Action names without the `Async` suffix. No try/catch or ModelState checks. `ProducesResponseType` only for statuses that can really happen.
+  - Build passes with 0 warnings. Endpoints tested manually in Swagger.
+- **Barbers: done.**
+  - DTOs: `BarberReadDTO` (Id, Firstname, Lastname) and `BarberUpsertDTO` (Firstname, Lastname: required, 2–30). No `CreatedAt`/hire date in the ReadDTO (audit field ≠ business data).
+  - `IBarberService` / `BarberService`: same CRUD pattern as Treatments. Private `GetBarberByIdAsync` (tracked, `!IsDeleted`, else 404) and `GetBarberWithTreatmentsAsync` (same, with `.Include(b => b.Treatments)`).
+  - Treatment assignment (in `BarberService`, no separate service):
+    - `GetBarberTreatmentsAsync`: projection `.Select(b => b.Treatments.Where(t => !t.IsDeleted).ToList())` with `AsNoTracking()`. Missing barber → 404, barber without treatments → `200 []`.
+    - `AddTreatmentToBarberAsync`: barber with `Include` first, then the treatment (`!IsDeleted`, else `TreatmentNotFound`). Already assigned → `EntityAlreadyExistsException` (`409 BarberTreatmentAlreadyExists`). Otherwise `barber.Treatments.Add()`, EF inserts the join row.
+    - `RemoveTreatmentFromBarberAsync`: treatment taken from the loaded `barber.Treatments` (no extra query). Not assigned → `404 BarberTreatmentNotFound`. Otherwise `Remove()` from the collection, EF deletes the join row (real delete).
+    - Strict design (user's decision): repeated assign → 409, repeated unassign → 404. Server state stays idempotent.
+    - `ApplyAuditInfo` uses `ChangeTracker.Entries<BaseEntity>()`, so join rows are not touched.
+  - `BarbersController` (`api/v1/barbers`): CRUD like Treatments, plus `GET {barberId:guid}/treatments`, `PUT {barberId:guid}/treatments/{treatmentId:guid}` (200 with the barber's treatment list/404/409), `DELETE {barberId:guid}/treatments/{treatmentId:guid}` (204/404). Route token names must match the parameter names.
+  - Tested manually in Swagger.
+- **Customers: done.**
+  - DTOs done: `CustomerReadDTO` (Id, Firstname, Lastname, Email, PhoneNumber) and `CustomerUpsertDTO` (Firstname, Lastname: required, 2–30 · Email: required, `[EmailAddress]`, max 254 · PhoneNumber: required, exactly 10 digits `^[0-9]{10}$`).
+  - `ICustomerService` / `CustomerService`: same CRUD pattern as Treatments/Barbers. Private `GetCustomerByIdAsync` (tracked, `!IsDeleted`, else `404 CustomerNotFound`).
+    - Email uniqueness checked in the service with `AnyAsync` (→ `EXISTS`), so a duplicate gives `409 CustomerEmailAlreadyExists` instead of a 500 from the `DbUpdateException`. Condition includes `!IsDeleted` (matches the `UQ_Customers_Email` filter).
+    - Update: the check also excludes the customer itself (`c.Id != id`), so a PUT that keeps the same email is allowed. Order: load the customer first (404), then the email check (409): "does it exist?" before "is the change allowed?".
+    - Race condition (two requests with the same email at the same moment) is accepted: the unique index is the final safety net (→ 500). Not worth catching for customers; booking will catch `DbUpdateException` → 409.
+    - `GetAllAsync(pageNumber, pageSize, CustomerSortBy? sortBy, bool descending)` → `PaginatedResult<CustomerReadDTO>`:
+      - Base query `AsNoTracking().Where(!IsDeleted)` reused for `CountAsync()` and the page, so count and items always use the same filter.
+      - Sorting chosen by the client: enum `Enums/CustomerSortBy` (`Lastname = 1`, `Firstname = 2`, `Email = 3`) acts as the whitelist (undefined value → 400 from model binding). `sortBy` is nullable: the **service** decides the default (`sortBy ?? CustomerSortBy.Lastname`), the controller only passes through what the client sent (user's decision).
+      - `switch` → `Expression<Func<Customer, string>> keySelector` → `OrderBy` / `OrderByDescending`, then always `ThenBy(c => c.Id)` as a tie-breaker (stable pages). `Expression`, not `Func`, so EF translates it to SQL `ORDER BY` (a `Func` would load the whole table into memory). `_` arm kept because the switch must be exhaustive (direct C# calls can pass undefined enum values).
+      - `Skip((pageNumber - 1) * pageSize).Take(pageSize)`. A page past the end → `200` with empty `Data`.
+    - Mappings in `MapperConfig` and registration in Program.cs: done.
+  - `CustomersController` (`api/v1/customers`):
+    - `GET` (paginated): `[Range(1, 100000)] pageNumber = 1` (max prevents `int` overflow in `(pageNumber - 1) * pageSize`), `[Range(1, 100)] pageSize = 20`, `CustomerSortBy? sortBy = null`, `bool descending = false`, all `[FromQuery]`. `ProducesResponseType` 200 and 400.
+    - `GET {id:guid}` (200/404), POST → `201 CreatedAtAction` (201/400/409), PUT (200/400/404/409), DELETE → `204` (204/404).
+    - No 400 on actions without body/query: a non-Guid id fails the `:guid` route constraint → 404.
+  - Tested manually in Swagger.
+- **WorkingHours: done.**
+  - DTOs: `WorkingHoursUpsertDTO` (`StartTime`, `EndTime`, `DayOfWeek`: all **nullable + `[Required]`**, because a missing value type would silently become `00:00` / Sunday; `[EnumDataType(typeof(DayOfWeek))]` rejects undefined days). `WorkingHoursReadDTO` (Id, DayOfWeek, StartTime, EndTime, non-nullable). No `BarberId` in either DTO: it comes from the URL. Entity stays non-nullable.
+  - `IWorkingHoursService` / `WorkingHoursService` (own service, every method takes `barberId`):
+    - `EnsureBarberExistsAsync` (`AnyAsync`, `!IsDeleted`, else `404 BarberNotFound`). No `Include`: barber data is not needed and WorkingHours has its own DbSet.
+    - `GetWorkingHoursByIdAsync(barberId, id)`: tracked, filters by **both** `Id` and `BarberId` (a row of another barber → `404 WorkingHoursNotFound`).
+    - GetAll: `AsNoTracking`, `Where` then `OrderBy(DayOfWeek)`, no pagination (max 7 rows). Barber without hours → `200 []`.
+    - Create: barber check → `ValidateAsync(barberId, dto, excludeId: null)` → `Map` → `wh.BarberId = barberId` → `Add` → save.
+    - Update: row (404) → `ValidateAsync(barberId, dto, excludeId: id)` → `Map(dto, wh)` → save.
+    - Delete: real delete (no `IsDeleted`).
+    - `ValidateAsync` (shared by Create/Update), order: `EndTime > StartTime` (400) → grid `IsOnSlotGrid` (400) → `ShopHours` for that day: no row = shop closed (400), outside Open/Close (400, message in 24h `HH\:mm`) → same barber + same day, excluding `excludeId` (`409 WorkingHoursDayAlreadyExists`). Closed days come from `ShopHours` data, never hardcoded.
+    - One row per barber per day (split shifts = breaks, future extension).
+  - `WorkingHoursController` (separate controller, route `api/v1/barbers/{barberId:guid}/working-hours`): GET all (200/404), GET `{id:guid}` (200/404), POST → `201 CreatedAtAction` with `new { barberId, id = wh.Id }` (201/400/404/409), PUT (200/400/404/409), DELETE → `204` (204/404).
+  - Registered in Program.cs. Tested manually in Swagger.
+- **HolidayService: done** (see Holidays). Registered in Program.cs.
+- **Unit tests: HolidayService done (17/17 passing).**
+  - Project `BarberShop.Tests` (xUnit, net10.0) next to `BarberShop/`, added to `BarberShop.slnx`, references `BarberShop.csproj`. Package `Microsoft.EntityFrameworkCore.InMemory` 10.0.15 (test project only). Run with `dotnet test` or Test Explorer.
+  - `HolidayServiceTests`:
+    - `GetOrthodoxEaster_ReturnsCorrectDate` (`[Theory]`): 2024 → 5/5 (crosses April → May after +13), 2025 → 20/4, 2026 → 12/4, 2027 → 2/5.
+    - `GetMovableHolidays_2026_ReturnsCorrectDatesAndNames` (`[Fact]`): whole list compared (dates, Greek names, order).
+    - `IsHolidayAsync_MovableHoliday_ReturnsTrue` (`[Theory]`, the 5 movable dates of 2026).
+    - `IsHolidayAsync_FixedHoliday_ReturnsTrue` (`[Theory]`: 1/1, 25/3, 25/12 of 2026, 28/10/2027).
+    - `IsHolidayAsync_NormalDay_ReturnsFalse` (`[Theory]`: 15/3, 11/4 (Μεγάλο Σάββατο, not a holiday), 1/7 of 2026).
+  - Pure methods and the movable path use `new HolidayService(null!)` (they never reach the context). Database paths use a private `CreateContext()`: EF Core InMemory with a unique name per test (`Guid.NewGuid()`, isolation) + `EnsureCreated()` (applies the `HasData` seed). InMemory ignores constraints/SQL; fine for this lookup.
+  - Naming: `MethodName_Scenario_ExpectedResult`.
+- **Next: the booking flow** (not separate CRUD entities; one flow over Appointments, Slots, TimeOffs), in this order:
+  1. **Available slots** (`AvailabilityService`): **done**. Calculation only, no CRUD. Tested manually in Swagger.
+     - `IAvailabilityService`: one method `Task<List<DateTime>> GetAvailableSlotsAsync(Guid barberId, DateOnly date, Guid treatmentId)` → bookable **start times** in Greek local time. No DTO (calculated values, not an entity).
+     - DI: `BarberContext`, `IHolidayService`, `IOptions<BookingOptions>` (stored as `.Value`), `TimeProvider` (testable "now"; tests use a fixed fake clock).
+     - Rule: checks that **throw** → private helpers (`EnsureBarberExistsAsync`, `GetTreatmentAsync` (`AsNoTracking`), `EnsureBarberOffersTreatmentAsync` (400 `BarberTreatmentInvalidArgument`), `ValidateBookingWindow` (sync, returns earliest start)). Checks that **return an empty list** → inline in the public method (holiday, time off, working hours).
+     - Order: 404s → 400s → empty-list checks → calculation.
+     - `ValidateBookingWindow`: `TimeZoneInfo.ConvertTime(_timeProvider.GetUtcNow(), "Europe/Athens")` (never a fixed `+2`, because of DST), `DateOnly` comparison, last day included (`> today + MaxDaysAhead` → 400), returns `greekNow + MinMinutesAhead` as `DateTime`.
+     - Occupied slots: one query for the **whole day** (`date.ToDateTime(TimeOnly.MinValue)` → `+1 day`, `>=` / `<`), `Select(s => s.Start)`, `ToHashSetAsync()` → `occupiedStarts`. Range on the raw column, so SQL Server seeks on `UQ_Slots_BarberId_Start`. Whole day rather than working/shop hours (user's decision after discussion): same rows, no extra query, no dependency on `WorkingHours`/`ShopHours`.
+     - Candidate loop over the barber's **working hours** (never shop hours: that would offer times when the barber isn't working). `for` from `workStart` in `SlotMinutes` steps while `candidate + DurationMin <= workEnd`. Skip `candidate < earliestStart`. `Enumerable.Range(0, slotsNeeded).All(...)` checks that every needed slot is free. Returns `availableStarts` (already sorted, empty list = `200 []`).
+     - Frontend (future): shows a 15' grid over `ShopHours`, green = in the returned list, red = everything else. The API only returns free start times (no booked times exposed). The frontend will need a read-only `ShopHours` endpoint then.
+     - `AvailabilitiesController` (separate controller, route `api/v1/barbers/{barberId:guid}/available-slots`): one read-only `GET` (200/400/404). Booking is a separate `POST` (a GET never changes data).
+       - `date` and `treatmentId`: `[FromQuery, BindRequired]`. A missing value → automatic 400 instead of a silent default (`0001-01-01` / `Guid.Empty` → misleading 400/404). `[BindRequired]`, not `[Required]`: `[Required]` checks for null, and a non-nullable value type is never null.
+       - `date` is sent as `yyyy-MM-dd` (ISO 8601). Query strings are parsed with the invariant culture, so `01/12/2026` would silently mean 12 January.
+       - Response: `List<DateTime>` in ISO 8601 (`2026-12-01T10:00:00`). Seconds are kept on purpose: hiding them is the frontend's job, and the client can send the same value back when booking.
+     - Comes first because booking reuses the same checks (never trust the client).
+  2. **Booking**: `POST /api/v1/appointments`, Appointment + its Slots in one `SaveChanges`. **In progress (DTOs done, next: `AppointmentService`)**.
+     - `AppointmentCreateDTO`: `BarberId`, `CustomerId`, `TreatmentId`, `Start`, all nullable + `[Required]` (a missing field → 400, not a silent default). No `Id` (EF generates it) and no `Status` (the service always sets `Booked`, never trust the client). `CreateDTO`, not `UpsertDTO`: appointments have no `PUT` (only cancel/complete, which change the Status).
+     - `Start` isn't an `Appointment` column: the service turns it into the 15' slots. AutoMapper ignores extra source properties, and the slots are created by hand.
+     - `AppointmentReadDTO`: `Id`, `BarberId`, `CustomerId`, `TreatmentId`, `Start`, `End`, `Status` (non-nullable, no attributes). `Start`/`End` are calculated from the slots by the service, not mapped.
+     - Plan for the service: validate `Start` by calling `GetAvailableSlotsAsync(barberId, DateOnly.FromDateTime(start), treatmentId)` and checking that the list contains it (covers barber, treatment, window, holiday, time off, working hours, occupied slots and the grid). Plus a customer check (404). Race condition: `DbUpdateException` on `UQ_Slots_BarberId_Start` → `ConflictException` (409).
+     - Remaining files: `IAppointmentService` / `AppointmentService`, `AppointmentsController`, `Exceptions/ConflictException`, mappings in `MapperConfig`, registration in `Program.cs`.
+  3. **Cancel / complete**: status change; cancel also deletes the slots.
+  4. **TimeOff**: CRUD + cancels the barber's Booked appointments in the range (reuses step 3's "cancel and notify").
+  5. **Emails**.
+  - Slots have **no endpoints of their own**: created only by booking, deleted only by cancellation.
+  - Step 1 can start now: TimeOffs and Slots tables exist but are empty, so at first all free slots within working hours are returned.
+- **Git:** repo initialised on `main`, remote `git@github.com:antonopoulosg97/BarberShop.git`. `.gitignore` excludes `.env`, `bin/`, `obj/`, `.vs/`, `*.user`, `*.suo`, `TestResults/`. `README.md` says the project is a work in progress, lists features as ✅ done / 🚧 in progress, and states that there is no login on purpose. Keep the README's feature list in sync as steps are finished.
+  - Not committed or pushed yet (files only staged).
+
+## Open questions
+
+(none)
+
+## Future extensions (not now)
+
+Login/JWT, multiple treatments per appointment, half days off, extraordinary closures (ShopClosure), breaks, Docker for the API, frontend.

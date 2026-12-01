@@ -1,0 +1,14 @@
+# Secrets
+.env
+
+# Build output
+bin/
+obj/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+
+# Test results
+TestResults/
