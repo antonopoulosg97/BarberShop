@@ -1,16 +1,13 @@
-﻿using System.ComponentModel.DataAnnotations;
-
-namespace BarberShop.DTO
+﻿namespace BarberShop.DTO
 {
     public record AppointmentCreateDTO
     {
-        [Required]
-        public Guid? BarberId { get; set; }
-        [Required]
-        public Guid? CustomerId { get; set; }
-        [Required]
-        public Guid? TreatmentId { get; set; }
-        [Required]
-        public DateTime? Start { get; set; }
+        public required Guid BarberId { get; set; }
+        
+        public required Guid CustomerId { get; set; }
+        
+        public required Guid TreatmentId { get; set; }
+        
+        public required DateTime Start { get; set; }
     }
 }

@@ -46,6 +46,7 @@ namespace BarberShop.Data
                .OnDelete(DeleteBehavior.NoAction)
                .HasConstraintName("FK_Appointments_Barbers_BarberId");
 
+                entity.ToTable(t => t.HasCheckConstraint("CK_Appointments_End_Start", "[End] > [Start]"));
             });
 
 

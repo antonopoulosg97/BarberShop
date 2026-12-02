@@ -29,6 +29,7 @@ namespace BarberShop
             builder.Services.AddScoped<IWorkingHoursService, WorkingHoursService>();
             builder.Services.AddScoped<IHolidayService, HolidayService>();
             builder.Services.AddScoped<IAvailabilityService, AvailabilityService>();
+            builder.Services.AddScoped<IAppointmentService, AppointmentService>();
             builder.Services.AddSingleton(TimeProvider.System);
             builder.Services.AddAutoMapper(cfg => cfg.LicenseKey = builder.Configuration["AutoMapper:LicenseKey"], typeof(MapperConfig));
 

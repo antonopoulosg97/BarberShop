@@ -20,6 +20,11 @@ namespace BarberShop.Configuration
 
             CreateMap<WorkingHours, WorkingHoursReadDTO>();
             CreateMap<WorkingHoursUpsertDTO, WorkingHours>();
+
+            CreateMap<Appointment, AppointmentReadDTO>();
+            CreateMap<AppointmentCreateDTO, Appointment>();
+
+
         }
     }
 }

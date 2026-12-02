@@ -68,6 +68,7 @@ namespace BarberShop.Handlers
         private static (int StatusCode, string Title, bool IsExpected) MapException(Exception ex) => ex switch
         {
             EntityAlreadyExistsException => (StatusCodes.Status409Conflict, "Resource already exists", true),
+            ConflictException => (StatusCodes.Status409Conflict, "Conflict", true),
             EntityNotFoundException => (StatusCodes.Status404NotFound, "Resource not found", true),
             InvalidArgumentException => (StatusCodes.Status400BadRequest, "Invalid argument", true),
             _ => (StatusCodes.Status500InternalServerError, "Internal Server Error", false)

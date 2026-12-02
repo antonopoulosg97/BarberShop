@@ -35,14 +35,14 @@ Portfolio project: ASP.NET Core Web API (.NET 10, controllers) for booking appoi
 | ShopHours | Id (int), DayOfWeek, OpenTime, CloseTime | – (seed) |
 | Holidays | Id (int), Name, Month, Day | – (seed) |
 | TimeOffs | Id, BarberId, StartDate, EndDate (DateOnly), Reason | N:1 Barber |
-| Appointments | Id, BarberId, CustomerId, TreatmentId, Status (enum stored as string) | 1:N Slots |
+| Appointments | Id, BarberId, CustomerId, TreatmentId, Status (enum stored as string), Start, End (DateTime, Greek local time) | 1:N Slots |
 | Slots | Id, AppointmentId, BarberId, Start (DateTime) | N:1 Appointment (Cascade), N:1 Barber |
 
 ### Constraints (all explicitly named)
 - `UQ_Slots_BarberId_Start`: prevents double bookings at database level (and overlaps too, since every appointment is split into 15' slots).
 - `UQ_WorkingHours_BarberId_DayOfWeek`, `UQ_ShopHours_DayOfWeek`, `UQ_Holidays_Month_Day`.
 - `UQ_Customers_Email` with filter `[IsDeleted] = 0` (a deleted customer does not "hold" the email).
-- Check: `CK_TimeOffs_EndDate_StartDate` (`>=`), `CK_WorkingHours_EndTime_StartTime` (`>`), `CK_Treatments_Price` (`> 0`), `CK_Treatments_DurationMin` (`> 0`).
+- Check: `CK_TimeOffs_EndDate_StartDate` (`>=`), `CK_WorkingHours_EndTime_StartTime` (`>`), `CK_Treatments_Price` (`> 0`), `CK_Treatments_DurationMin` (`> 0`), `CK_Appointments_End_Start` (`>`).
 - All FKs are `NoAction`, except Slots → Appointments and the join table (`Cascade`).
 - Naming: `FK_<Table>_<Target>_<Col>`, `IX_` for plain indexes, `UQ_` for unique, `CK_` for check.
 
@@ -69,7 +69,7 @@ Portfolio project: ASP.NET Core Web API (.NET 10, controllers) for booking appoi
   - `JsonStringEnumConverter` registered **globally** in `Program.cs`: `AddControllers().AddJsonOptions(...)` (real JSON of requests/responses) **and** `ConfigureHttpJsonOptions(...)` (OpenAPI schema / Swagger dropdowns). Both are needed: the MVC options alone don't change the OpenAPI document. No per-enum attributes. Requests still accept numbers; query binding accepts names and numbers.
   - Swagger UI lists `null` for nullable enums and sends the literal `sortBy=null` → 400. Correct API behaviour; choose `--` to omit the parameter.
 - **Query parameters:** marked explicitly with `[FromQuery]` (user's choice: the source is visible and does not depend on `[ApiController]` inference), on every query parameter. Limits with `[Range]` on the action parameters → automatic 400.
-- **Errors:** custom exceptions (`Exceptions/`) with abstract base `AppException` (`Code`, e.g. `"TreatmentNotFound"`): `EntityNotFoundException` (404), `EntityAlreadyExistsException` (409), `InvalidArgumentException` (400). Handled centrally by `Handlers/GlobalExceptionHandler` (`IExceptionHandler`) → `ProblemDetails` with `TraceId` and `Code`. Unexpected exceptions → 500 with a generic message. Booking will also need a `ConflictException`.
+- **Errors:** custom exceptions (`Exceptions/`) with abstract base `AppException` (`Code`, e.g. `"TreatmentNotFound"`): `EntityNotFoundException` (404), `EntityAlreadyExistsException` (409), `InvalidArgumentException` (400). Handled centrally by `Handlers/GlobalExceptionHandler` (`IExceptionHandler`) → `ProblemDetails` with `TraceId` and `Code`. Unexpected exceptions → 500 with a generic message. `ConflictException` (409, e.g. `SlotConflict`): a request that conflicts with the current state (same status as `EntityAlreadyExistsException`, different meaning, so a different `Code`).
 
 ## Slots
 
@@ -78,7 +78,7 @@ Portfolio project: ASP.NET Core Web API (.NET 10, controllers) for booking appoi
 - Treatment `DurationMin` must be a multiple of `BookingOptions.SlotMinutes` (checked in the service → `InvalidArgumentException`).
 - Working hours `StartTime`/`EndTime` must be on the grid: `time.Minute % BookingOptions.SlotMinutes == 0` (private `IsOnSlotGrid` in `WorkingHoursService`). User's decision: seconds/milliseconds are not checked (clients send `HH:mm`). Known trade-off: `09:00:30` would pass.
 - **Only occupied** slots are stored in the database. Available slots are **calculated**.
-- The appointment's time is derived from its slots (min Start to max Start + 15'). Appointment has no Start/End/Duration.
+- **Appointment stores its own `Start` / `End`** (snapshot of what was booked, user's decision on 2026-12-02). Slots are only the **calendar lock**: deleted on cancellation, so a cancelled appointment still keeps its time. `End` is stored (not calculated from `Treatment.DurationMin`) so editing a treatment never changes old appointments. Migration `AddAppointmentStartEnd`.
 - `Slot.Start` is stored in **Greek local time** (like WorkingHours), not UTC. Audit fields stay UTC ("when it happened"); `Slot.Start` is "a time on the shop's clock". DST changes happen at 03:00–04:00 when the shop is closed. Booking must store it the same way.
 - An Appointment and its Slots are saved with a single `SaveChanges` (one transaction). On cancellation: Status = Cancelled and its slots are deleted.
 - Available slots algorithm (`GET /api/barbers/{id}/available-slots?date=&treatmentId=`):
@@ -86,7 +86,7 @@ Portfolio project: ASP.NET Core Web API (.NET 10, controllers) for booking appoi
   2. Holiday? → empty list.
   3. Barber on time off? → empty list.
   4. That day's WorkingHours, 15' grid, minus occupied slots. Keep the start times where **all** required slots are free and within working hours.
-- The same checks also run in `POST /api/appointments` (never trust the client). If the unique index is violated (race condition), `DbUpdateException` → 409.
+- The same checks also run in `POST /api/v1/appointments` (never trust the client). If the unique index is violated (race condition), `DbUpdateException` with SQL error **2601** (unique index; the only number this schema produces) → `ConflictException` (409). Other `DbUpdateException`s are not caught (→ 500).
 
 ## Holidays
 
@@ -135,11 +135,11 @@ Portfolio project: ASP.NET Core Web API (.NET 10, controllers) for booking appoi
 
 ## Implementation status
 
-- Models, DbContext (constraints, seed, auditing, soft delete) and migration `InitialCreate`: **done and applied**.
-- Program.cs: `AddDbContext` (SqlServer), `AddScoped<ITreatmentService, TreatmentService>()`, `AddScoped<IBarberService, BarberService>()`, `AddScoped<ICustomerService, CustomerService>()`, `AddScoped<IWorkingHoursService, WorkingHoursService>()`, `AddScoped<IHolidayService, HolidayService>()`, `AddScoped<IAvailabilityService, AvailabilityService>()`, `AddSingleton(TimeProvider.System)`, `AddControllers().AddJsonOptions(JsonStringEnumConverter)` + `ConfigureHttpJsonOptions(JsonStringEnumConverter)`, `AddAutoMapper(cfg => cfg.LicenseKey = builder.Configuration["AutoMapper:LicenseKey"], typeof(MapperConfig))`, `AddExceptionHandler<GlobalExceptionHandler>`, `AddProblemDetails` (before `Build()`), `AddOptions<BookingOptions>().Bind().ValidateDataAnnotations().ValidateOnStart()`, `UseExceptionHandler()`, `MapOpenApi()` + `UseSwaggerUI` (`/swagger`, Development only).
+- Models, DbContext (constraints, seed, auditing, soft delete) and migrations `InitialCreate`, `AddAppointmentStartEnd`: **done and applied**.
+- Program.cs: `AddDbContext` (SqlServer), `AddScoped<ITreatmentService, TreatmentService>()`, `AddScoped<IBarberService, BarberService>()`, `AddScoped<ICustomerService, CustomerService>()`, `AddScoped<IWorkingHoursService, WorkingHoursService>()`, `AddScoped<IHolidayService, HolidayService>()`, `AddScoped<IAvailabilityService, AvailabilityService>()`, `AddScoped<IAppointmentService, AppointmentService>()`, `AddSingleton(TimeProvider.System)`, `AddControllers().AddJsonOptions(JsonStringEnumConverter)` + `ConfigureHttpJsonOptions(JsonStringEnumConverter)`, `AddAutoMapper(cfg => cfg.LicenseKey = builder.Configuration["AutoMapper:LicenseKey"], typeof(MapperConfig))`, `AddExceptionHandler<GlobalExceptionHandler>`, `AddProblemDetails` (before `Build()`), `AddOptions<BookingOptions>().Bind().ValidateDataAnnotations().ValidateOnStart()`, `UseExceptionHandler()`, `MapOpenApi()` + `UseSwaggerUI` (`/swagger`, Development only).
 - Exceptions and GlobalExceptionHandler: done.
 - `BookingOptions`: `const int SlotMinutes = 15` plus `MaxDaysAhead`, `MinMinutesAhead` (`[Range]`). `appsettings.json` without `SlotMinutes`.
-- AutoMapper 17: profile `Configuration/MapperConfig` (`Treatment → TreatmentReadDTO`, `TreatmentUpsertDTO → Treatment`, `Barber → BarberReadDTO`, `BarberUpsertDTO → Barber`, `Customer → CustomerReadDTO`, `CustomerUpsertDTO → Customer`, `WorkingHours → WorkingHoursReadDTO`, `WorkingHoursUpsertDTO → WorkingHours`). Community license key in User Secrets (`AutoMapper:LicenseKey`), read in Program.cs. In Docker: `AutoMapper__LicenseKey` environment variable.
+- AutoMapper 17: profile `Configuration/MapperConfig` (`Treatment → TreatmentReadDTO`, `TreatmentUpsertDTO → Treatment`, `Barber → BarberReadDTO`, `BarberUpsertDTO → Barber`, `Customer → CustomerReadDTO`, `CustomerUpsertDTO → Customer`, `WorkingHours → WorkingHoursReadDTO`, `WorkingHoursUpsertDTO → WorkingHours`, `Appointment → AppointmentReadDTO`, `AppointmentCreateDTO → Appointment`). Community license key in User Secrets (`AutoMapper:LicenseKey`), read in Program.cs. In Docker: `AutoMapper__LicenseKey` environment variable.
 - **Treatments: done.**
   - DTOs: `TreatmentReadDTO` (Id, Name, Description, Price, DurationMin) and `TreatmentUpsertDTO` (validations: Name 2–50, Description ≤ 200, Price 0.01–9999.99, DurationMin `BookingOptions.SlotMinutes`–480).
   - `ITreatmentService` / `TreatmentService`: async CRUD returning DTOs. Private `GetTreatmentAsync` (tracked, `!IsDeleted`, else `EntityNotFoundException`) and `ValidateDuration` (multiple of `SlotMinutes`, else `InvalidArgumentException`). Create uses `Map<Treatment>(dto)`, Update uses `Map(dto, treatment)` without `Update()`. Delete uses `Remove()` (soft delete via `ApplyAuditInfo`). GetAll uses `AsNoTracking()`, no pagination (small bounded catalog).
@@ -212,23 +212,26 @@ Portfolio project: ASP.NET Core Web API (.NET 10, controllers) for booking appoi
        - `date` is sent as `yyyy-MM-dd` (ISO 8601). Query strings are parsed with the invariant culture, so `01/12/2026` would silently mean 12 January.
        - Response: `List<DateTime>` in ISO 8601 (`2026-12-01T10:00:00`). Seconds are kept on purpose: hiding them is the frontend's job, and the client can send the same value back when booking.
      - Comes first because booking reuses the same checks (never trust the client).
-  2. **Booking**: `POST /api/v1/appointments`, Appointment + its Slots in one `SaveChanges`. **In progress (DTOs done, next: `AppointmentService`)**.
-     - `AppointmentCreateDTO`: `BarberId`, `CustomerId`, `TreatmentId`, `Start`, all nullable + `[Required]` (a missing field → 400, not a silent default). No `Id` (EF generates it) and no `Status` (the service always sets `Booked`, never trust the client). `CreateDTO`, not `UpsertDTO`: appointments have no `PUT` (only cancel/complete, which change the Status).
-     - `Start` isn't an `Appointment` column: the service turns it into the 15' slots. AutoMapper ignores extra source properties, and the slots are created by hand.
-     - `AppointmentReadDTO`: `Id`, `BarberId`, `CustomerId`, `TreatmentId`, `Start`, `End`, `Status` (non-nullable, no attributes). `Start`/`End` are calculated from the slots by the service, not mapped.
-     - Plan for the service: validate `Start` by calling `GetAvailableSlotsAsync(barberId, DateOnly.FromDateTime(start), treatmentId)` and checking that the list contains it (covers barber, treatment, window, holiday, time off, working hours, occupied slots and the grid). Plus a customer check (404). Race condition: `DbUpdateException` on `UQ_Slots_BarberId_Start` → `ConflictException` (409).
-     - Remaining files: `IAppointmentService` / `AppointmentService`, `AppointmentsController`, `Exceptions/ConflictException`, mappings in `MapperConfig`, registration in `Program.cs`.
+  2. **Booking: done.** Tested manually in Swagger.
+     - `AppointmentCreateDTO`: `BarberId`, `CustomerId`, `TreatmentId`, `Start` with the C# **`required` keyword**, non-nullable (user's decision). System.Text.Json rejects a missing property → automatic 400 from `[ApiController]`. No `[Required]` (it only checks null, so it's useless on non-nullable value types). No `Id`, no `Status`. `CreateDTO`, not `UpsertDTO` (no `PUT` for appointments).
+       - Known difference: `WorkingHoursUpsertDTO` still uses nullable + `[Required]`.
+     - `AppointmentReadDTO`: `Id`, `BarberId`, `CustomerId`, `TreatmentId`, `Start`, `End`, `Status` (all mapped by AutoMapper).
+     - `IAppointmentService` / `AppointmentService` (DI: `IMapper`, `BarberContext`, `IAvailabilityService`):
+       - `CreateAsync`, in order: `EnsureCustomerExistsAsync` (404, first because 404s come before 400s) → `GetAvailableSlotsAsync(...)` + `Contains(dto.Start)` (else `409 SlotConflict`; reuses every availability check, no copy) → `DurationMin` with `Select` + `SingleAsync` (not `OrDefault`: a missing row here is a bug, and `0` would silently create an appointment with no slots) → map (`Start` by convention) + `End = Start + DurationMin` → one `Slot` per 15' added to `appointment.Slots` (EF sets `AppointmentId`) → `Add` + one `SaveChangesAsync` (one transaction) inside `try/catch (DbUpdateException) when SqlException 2601` → `409 SlotConflict` ("no longer available").
+       - `GetByIdAsync`: `AsNoTracking`, no `Include` (time comes from the appointment). Returns **every status, including Cancelled** (user's decision: the client should see it was cancelled and when).
+     - `AppointmentsController` (`api/v1/appointments`): `GET {id:guid}` (200/404), `POST` → `201 CreatedAtAction` (201/400/404/409).
   3. **Cancel / complete**: status change; cancel also deletes the slots.
+     - Planned endpoints: `POST /api/v1/appointments/{id}/cancel` and `.../complete` (action endpoints, not `DELETE`: the appointment still exists; not `PATCH` status: the server decides, the client doesn't choose the status).
   4. **TimeOff**: CRUD + cancels the barber's Booked appointments in the range (reuses step 3's "cancel and notify").
   5. **Emails**.
   - Slots have **no endpoints of their own**: created only by booking, deleted only by cancellation.
   - Step 1 can start now: TimeOffs and Slots tables exist but are empty, so at first all free slots within working hours are returned.
 - **Git:** repo initialised on `main`, remote `git@github.com:antonopoulosg97/BarberShop.git`. `.gitignore` excludes `.env`, `bin/`, `obj/`, `.vs/`, `*.user`, `*.suo`, `TestResults/`. `README.md` says the project is a work in progress, lists features as ✅ done / 🚧 in progress, and states that there is no login on purpose. Keep the README's feature list in sync as steps are finished.
-  - Not committed or pushed yet (files only staged).
+  - Commits on `main`: `Initial commit`, then booking (step 2). Not pushed yet.
 
 ## Open questions
 
-(none)
+- Per-barber appointments list: `GET /api/v1/barbers/{barberId}/appointments?date=` (bounded per day, no pagination). Decide after step 2, probably before step 3 (cancel needs a way to find the appointment).
 
 ## Future extensions (not now)
 

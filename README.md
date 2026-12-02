@@ -8,7 +8,7 @@ ASP.NET Core Web API (.NET 10) for booking appointments at a barbershop.
 - CRUD for barbers, customers, treatments and barber working hours ✅
 - Greek public holidays (fixed + movable, calculated from Orthodox Easter) ✅
 - Available slot calculation (15-minute grid) ✅
-- Appointment booking without double bookings (enforced by a unique index) 🚧
+- Appointment booking without double bookings (enforced by a unique index) ✅
 - Appointment cancellation / completion 🚧
 - Barber time off (cancels affected appointments) 🚧
 - Confirmation / cancellation emails 🚧

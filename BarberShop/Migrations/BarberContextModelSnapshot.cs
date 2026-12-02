@@ -37,6 +37,12 @@ namespace BarberShop.Migrations
                     b.Property<Guid>("CustomerId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTime>("End")
+                        .HasColumnType("datetime2");
+
+                    b.Property<DateTime>("Start")
+                        .HasColumnType("datetime2");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(20)
@@ -56,7 +62,10 @@ namespace BarberShop.Migrations
 
                     b.HasIndex("TreatmentId");
 
-                    b.ToTable("Appointments");
+                    b.ToTable("Appointments", t =>
+                        {
+                            t.HasCheckConstraint("CK_Appointments_End_Start", "[End] > [Start]");
+                        });
                 });
 
             modelBuilder.Entity("BarberShop.Models.Barber", b =>

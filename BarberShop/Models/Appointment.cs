@@ -5,8 +5,8 @@ namespace BarberShop.Models
     public class Appointment : BaseEntity
     {
         public AppointmentStatus Status { get; set; } = AppointmentStatus.Booked;
-
-
+        public DateTime Start { get; set; }
+        public DateTime End { get; set; }
 
         public ICollection<Slot> Slots { get; set; } = new HashSet<Slot>();
 
