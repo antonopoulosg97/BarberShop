@@ -216,22 +216,32 @@ Portfolio project: ASP.NET Core Web API (.NET 10, controllers) for booking appoi
      - `AppointmentCreateDTO`: `BarberId`, `CustomerId`, `TreatmentId`, `Start` with the C# **`required` keyword**, non-nullable (user's decision). System.Text.Json rejects a missing property → automatic 400 from `[ApiController]`. No `[Required]` (it only checks null, so it's useless on non-nullable value types). No `Id`, no `Status`. `CreateDTO`, not `UpsertDTO` (no `PUT` for appointments).
        - Known difference: `WorkingHoursUpsertDTO` still uses nullable + `[Required]`.
      - `AppointmentReadDTO`: `Id`, `BarberId`, `CustomerId`, `TreatmentId`, `Start`, `End`, `Status` (all mapped by AutoMapper).
-     - `IAppointmentService` / `AppointmentService` (DI: `IMapper`, `BarberContext`, `IAvailabilityService`):
-       - `CreateAsync`, in order: `EnsureCustomerExistsAsync` (404, first because 404s come before 400s) → `GetAvailableSlotsAsync(...)` + `Contains(dto.Start)` (else `409 SlotConflict`; reuses every availability check, no copy) → `DurationMin` with `Select` + `SingleAsync` (not `OrDefault`: a missing row here is a bug, and `0` would silently create an appointment with no slots) → map (`Start` by convention) + `End = Start + DurationMin` → one `Slot` per 15' added to `appointment.Slots` (EF sets `AppointmentId`) → `Add` + one `SaveChangesAsync` (one transaction) inside `try/catch (DbUpdateException) when SqlException 2601` → `409 SlotConflict` ("no longer available").
+     - `IAppointmentService` / `AppointmentService` (DI: `IMapper`, `BarberContext`, `IAvailabilityService`, `TimeProvider`):
+       - `CreateAsync`, in order: `EnsureCustomerExistsAsync` (404, first because 404s come before 400s) → `GetAvailableSlotsAsync(...)` + `Contains(dto.Start)` (else `409 SlotConflict`; reuses every availability check, no copy) → `DurationMin` with `Select` + `SingleAsync` (not `OrDefault`: a missing row here is a bug, and `0` would silently create an appointment with no slots) → map (`Start` by convention) + `End = Start + DurationMin` → **customer overlap check** → one `Slot` per 15' added to `appointment.Slots` (EF sets `AppointmentId`) → `Add` + one `SaveChangesAsync` (one transaction) inside `try/catch (DbUpdateException) when SqlException 2601` → `409 SlotConflict` ("no longer available").
+       - Customer overlap check (added 2026-12-03): a customer can't have two overlapping `Booked` appointments (e.g. barber A and barber B at the same time). `AnyAsync` on same `CustomerId`, `Status == Booked`, `a.Start < newEnd && a.End > newStart` (strict, so back-to-back is allowed) → `409 CustomerConflict`. Service check only, no DB constraint: the race (same customer, two requests in the same milliseconds) is accepted, like the customer email.
        - `GetByIdAsync`: `AsNoTracking`, no `Include` (time comes from the appointment). Returns **every status, including Cancelled** (user's decision: the client should see it was cancelled and when).
      - `AppointmentsController` (`api/v1/appointments`): `GET {id:guid}` (200/404), `POST` → `201 CreatedAtAction` (201/400/404/409).
-  3. **Cancel / complete**: status change; cancel also deletes the slots.
-     - Planned endpoints: `POST /api/v1/appointments/{id}/cancel` and `.../complete` (action endpoints, not `DELETE`: the appointment still exists; not `PATCH` status: the server decides, the client doesn't choose the status).
+  3. **Cancel / complete / day lists: done.** Tested in Swagger, except the complete success case (needs an appointment whose `Start` has passed).
+     - Endpoints: `POST /api/v1/appointments/{id}/cancel` and `.../complete` (action endpoints, not `DELETE`: the appointment still exists; not `PATCH` status: the server decides, the client doesn't choose the status).
+     - `AppointmentService` uses `TimeProvider` for Greek "now" (`Europe/Athens`).
+     - `CancelAsync(id)`: only `Booked` **and** `Start` in the future, else 409 (separate codes/messages for wrong status and wrong time). `Status = Cancelled` + slots deleted (tracked, `Include(Slots)`), one `SaveChanges`. 404 before 409.
+     - `CompleteAsync(id)`: only `Booked` **and** `Start` already passed, else 409. `Status = Completed`, slots stay. `Start`, not `End` (user's decision): a treatment can finish early, and there is no window where neither cancel nor complete is possible.
+     - Both return `200` + `AppointmentReadDTO`.
+     - `GetByBarberAndDateAsync(barberId, date)`: all statuses, sorted by `Start`. Barber check first (404), so an unknown barber doesn't get `200 []`.
+     - `GetByDateAsync(date)`: the whole shop's appointments for one day, all statuses, sorted by `Start` then `BarberId`. No 404 check (no id to validate), so `200 []` means no appointments.
+     - Day filter: half-open range on `Start` (`>= date 00:00`, `< next day 00:00`), computed before the query (sargable). No `Include`, `AsNoTracking`.
+     - `AppointmentsController`: `GET ?date=` (200/400), `GET /api/v1/barbers/{barberId:guid}/appointments?date=` (200/400/404, **absolute route** with leading `/`, kept in `AppointmentsController` so all `IAppointmentService` actions stay together), `POST {id:guid}/cancel` and `/complete` (200/404/409, no 400: no body/query). `date` is `[FromQuery, BindRequired]`.
+     - Notify (email) after cancel waits for step 5 (`IEmailService`).
   4. **TimeOff**: CRUD + cancels the barber's Booked appointments in the range (reuses step 3's "cancel and notify").
   5. **Emails**.
   - Slots have **no endpoints of their own**: created only by booking, deleted only by cancellation.
   - Step 1 can start now: TimeOffs and Slots tables exist but are empty, so at first all free slots within working hours are returned.
 - **Git:** repo initialised on `main`, remote `git@github.com:antonopoulosg97/BarberShop.git`. `.gitignore` excludes `.env`, `bin/`, `obj/`, `.vs/`, `*.user`, `*.suo`, `TestResults/`. `README.md` says the project is a work in progress, lists features as ✅ done / 🚧 in progress, and states that there is no login on purpose. Keep the README's feature list in sync as steps are finished.
-  - Commits on `main`: `Initial commit`, then booking (step 2). Not pushed yet.
+  - Commits on `main`: `Initial commit`, booking (step 2), cancel/complete/day lists (step 3). Not pushed yet.
 
 ## Open questions
 
-- Per-barber appointments list: `GET /api/v1/barbers/{barberId}/appointments?date=` (bounded per day, no pagination). Decide after step 2, probably before step 3 (cancel needs a way to find the appointment).
+- None.
 
 ## Future extensions (not now)
 

@@ -2,10 +2,12 @@
 using BarberShop.Configuration;
 using BarberShop.Data;
 using BarberShop.DTO;
+using BarberShop.Enums;
 using BarberShop.Exceptions;
 using BarberShop.Models;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using System.Xml;
 
 namespace BarberShop.Services
 {
@@ -14,12 +16,60 @@ namespace BarberShop.Services
         private readonly IMapper _mapper;
         private readonly BarberContext _context;
         private readonly IAvailabilityService _availabilityService;
+        private readonly TimeProvider _timeProvider;
 
-        public AppointmentService(IMapper mapper, BarberContext context, IAvailabilityService availabilityService)
+        public AppointmentService(IMapper mapper, BarberContext context, IAvailabilityService availabilityService, TimeProvider timeProvider)
         {
             _mapper = mapper;
             _context = context;
             _availabilityService = availabilityService;
+            _timeProvider = timeProvider;
+        }
+
+        public async Task<AppointmentReadDTO> CancelAsync(Guid id)
+        {
+            var appointment = await _context.Appointments
+                .Include(a => a.Slots)
+                .Where(a => a.Id == id)
+                .SingleOrDefaultAsync()
+                    ?? throw new EntityNotFoundException("Appointment", $"Appointment with id {id} was not found.");
+
+            if (appointment.Status != AppointmentStatus.Booked)
+                throw new ConflictException("AppointmentStatus", $"Only booked appointments can be cancelled. Current status: {appointment.Status}.");
+
+            var athens = TimeZoneInfo.FindSystemTimeZoneById("Europe/Athens");
+            var greekNow = TimeZoneInfo.ConvertTime(_timeProvider.GetUtcNow(), athens).DateTime;
+
+            if (appointment.Start <= greekNow)
+                throw new ConflictException("AppointmentTime", "Appointments that have already started cannot be cancelled.");
+
+            appointment.Status = AppointmentStatus.Cancelled;
+            _context.Slots.RemoveRange(appointment.Slots);
+            await _context.SaveChangesAsync();
+
+            return _mapper.Map<AppointmentReadDTO>(appointment);
+        }
+
+        public async Task<AppointmentReadDTO> CompleteAsync(Guid id)
+        {
+            var appointment = await _context.Appointments
+                .Where(a => a.Id == id)
+                .SingleOrDefaultAsync()
+                    ?? throw new EntityNotFoundException("Appointment", $"Appointment with id {id} was not found.");
+
+            if (appointment.Status != AppointmentStatus.Booked)
+                throw new ConflictException("AppointmentStatus", $"Only booked appointments can be completed. Current status: {appointment.Status}.");
+
+            var athens = TimeZoneInfo.FindSystemTimeZoneById("Europe/Athens");
+            var greekNow = TimeZoneInfo.ConvertTime(_timeProvider.GetUtcNow(), athens).DateTime;
+
+            if (appointment.Start >= greekNow)
+                throw new ConflictException("AppointmentTime", "Appointments that haven't started cannot be completed.");
+
+            appointment.Status = AppointmentStatus.Completed;
+            await _context.SaveChangesAsync();
+
+            return _mapper.Map<AppointmentReadDTO>(appointment);
         }
 
         public async Task<AppointmentReadDTO> CreateAsync(AppointmentCreateDTO dto)
@@ -38,6 +88,10 @@ namespace BarberShop.Services
 
             var appointment = _mapper.Map<Appointment>(dto);
             appointment.End = dto.Start.AddMinutes(durationMin);
+
+            if (await _context.Appointments
+                .AnyAsync(a => a.CustomerId == dto.CustomerId && a.Status == AppointmentStatus.Booked && a.Start < appointment.End && a.End > dto.Start))
+                throw new ConflictException("Customer", $"The customer already has an appointment that overlaps {dto.Start:yyyy-MM-dd HH:mm}.");
 
             var slotsNeeded = durationMin / BookingOptions.SlotMinutes;
 
@@ -65,6 +119,37 @@ namespace BarberShop.Services
 
         }
 
+        public async Task<List<AppointmentReadDTO>> GetByBarberAndDateAsync(Guid barberId, DateOnly date)
+        {
+            await EnsureBarberExistsAsync(barberId);
+
+            var dayStart = date.ToDateTime(TimeOnly.MinValue);
+            var dayEnd = dayStart.AddDays(1);
+
+            var appointments = await _context.Appointments
+                .AsNoTracking()
+                .Where(a => a.BarberId == barberId && a.Start >= dayStart && a.Start < dayEnd)
+                .OrderBy(a => a.Start)
+                .ToListAsync();
+
+            return _mapper.Map<List<AppointmentReadDTO>>(appointments);
+        }
+
+        public async Task<List<AppointmentReadDTO>> GetByDateAsync(DateOnly date)
+        {
+            var dayStart = date.ToDateTime(TimeOnly.MinValue);
+            var dayEnd = dayStart.AddDays(1);
+
+            var appointments = await _context.Appointments
+                .AsNoTracking()
+                .Where(a => a.Start >= dayStart && a.Start < dayEnd)
+                .OrderBy(a => a.Start)
+                    .ThenBy(a => a.BarberId)
+                .ToListAsync();
+
+            return _mapper.Map<List<AppointmentReadDTO>>(appointments);
+        }
+
         public async Task<AppointmentReadDTO> GetByIdAsync(Guid id)
         {
             var appointment = await _context.Appointments
@@ -80,6 +165,14 @@ namespace BarberShop.Services
             if (!await _context.Customers.AnyAsync(c => c.Id == customerId && !c.IsDeleted))
                 throw new EntityNotFoundException("Customer", $"Customer with id {customerId} was not found.");
         }
+
+        private async Task EnsureBarberExistsAsync(Guid barberId)
+        {
+            if (!await _context.Barbers.AnyAsync(b => b.Id == barberId && !b.IsDeleted))
+                throw new EntityNotFoundException("Barber", $"Barber with id {barberId} was not found.");
+        }
+
+       
 
     }
 }
