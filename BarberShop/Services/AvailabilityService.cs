@@ -32,7 +32,7 @@ namespace BarberShop.Services
             var earliestStart = ValidateBookingWindow(date);
 
             if (await _holidayService.IsHolidayAsync(date)) return new List<DateTime>();
-            if (await _context.TimeOffs.AnyAsync(t => t.BarberId == barberId && t.StartDate <= date && t.EndDate >= date)) return new List<DateTime>();
+            if (await _context.TimeOffs.AnyAsync(t => !t.IsDeleted && t.BarberId == barberId && t.StartDate <= date && t.EndDate >= date)) return new List<DateTime>();
 
             var workingHours = await _context.WorkingHours
                                 .AsNoTracking()

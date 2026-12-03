@@ -7,7 +7,6 @@ using BarberShop.Exceptions;
 using BarberShop.Models;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using System.Xml;
 
 namespace BarberShop.Services
 {
@@ -30,6 +29,9 @@ namespace BarberShop.Services
         {
             var appointment = await _context.Appointments
                 .Include(a => a.Slots)
+                .Include(a => a.Barber)
+                .Include(a => a.Customer)
+                .Include(a => a.Treatment)
                 .Where(a => a.Id == id)
                 .SingleOrDefaultAsync()
                     ?? throw new EntityNotFoundException("Appointment", $"Appointment with id {id} was not found.");
@@ -53,6 +55,9 @@ namespace BarberShop.Services
         public async Task<AppointmentReadDTO> CompleteAsync(Guid id)
         {
             var appointment = await _context.Appointments
+                .Include(a => a.Barber)
+                .Include(a => a.Customer)
+                .Include(a => a.Treatment)
                 .Where(a => a.Id == id)
                 .SingleOrDefaultAsync()
                     ?? throw new EntityNotFoundException("Appointment", $"Appointment with id {id} was not found.");
@@ -79,7 +84,7 @@ namespace BarberShop.Services
             var availableStarts = await _availabilityService.GetAvailableSlotsAsync(dto.BarberId, DateOnly.FromDateTime(dto.Start), dto.TreatmentId);
 
             if (!availableStarts.Contains(dto.Start))
-                throw new ConflictException("Slot", $"The time {dto.Start:yyyy-MM-dd HH:mm} is not available.");
+                throw new ConflictException("Slot", $"The time {dto.Start:dd-MM-yyyy} is not available.");
 
             var durationMin = await _context.Treatments
                 .Where(t => t.Id == dto.TreatmentId)
@@ -91,7 +96,7 @@ namespace BarberShop.Services
 
             if (await _context.Appointments
                 .AnyAsync(a => a.CustomerId == dto.CustomerId && a.Status == AppointmentStatus.Booked && a.Start < appointment.End && a.End > dto.Start))
-                throw new ConflictException("Customer", $"The customer already has an appointment that overlaps {dto.Start:yyyy-MM-dd HH:mm}.");
+                throw new ConflictException("Customer", $"The customer already has an appointment that overlaps {dto.Start:dd-MM-yyyy}.");
 
             var slotsNeeded = durationMin / BookingOptions.SlotMinutes;
 
@@ -111,12 +116,14 @@ namespace BarberShop.Services
             }
             catch (DbUpdateException ex) when (ex.InnerException is SqlException { Number: 2601})
             {
-                throw new ConflictException("Slot", $"The time {dto.Start:yyyy-MM-dd HH:mm} is no longer available.");
+                throw new ConflictException("Slot", $"The time {dto.Start:dd-MM-yyyy} is no longer available.");
             }
 
+            await _context.Entry(appointment).Reference(a => a.Barber).LoadAsync();
+            await _context.Entry(appointment).Reference(a => a.Customer).LoadAsync();
+            await _context.Entry(appointment).Reference(a => a.Treatment).LoadAsync();
 
             return _mapper.Map<AppointmentReadDTO>(appointment);
-
         }
 
         public async Task<List<AppointmentReadDTO>> GetByBarberAndDateAsync(Guid barberId, DateOnly date)
@@ -128,6 +135,9 @@ namespace BarberShop.Services
 
             var appointments = await _context.Appointments
                 .AsNoTracking()
+                .Include(a => a.Barber)
+                .Include(a => a.Customer)
+                .Include(a => a.Treatment)
                 .Where(a => a.BarberId == barberId && a.Start >= dayStart && a.Start < dayEnd)
                 .OrderBy(a => a.Start)
                 .ToListAsync();
@@ -142,6 +152,9 @@ namespace BarberShop.Services
 
             var appointments = await _context.Appointments
                 .AsNoTracking()
+                .Include(a => a.Barber)
+                .Include(a => a.Customer)
+                .Include(a => a.Treatment)
                 .Where(a => a.Start >= dayStart && a.Start < dayEnd)
                 .OrderBy(a => a.Start)
                     .ThenBy(a => a.BarberId)
@@ -154,6 +167,9 @@ namespace BarberShop.Services
         {
             var appointment = await _context.Appointments
                 .AsNoTracking()
+                .Include(a => a.Barber)
+                .Include(a => a.Customer)
+                .Include(a => a.Treatment)
                 .Where(a => a.Id == id)
                 .SingleOrDefaultAsync() ?? throw new EntityNotFoundException("Appointment", $"Appointment with id {id} was not found.");
 

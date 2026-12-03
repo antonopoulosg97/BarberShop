@@ -24,7 +24,8 @@ namespace BarberShop.Configuration
             CreateMap<Appointment, AppointmentReadDTO>();
             CreateMap<AppointmentCreateDTO, Appointment>();
 
-
+            CreateMap<TimeOff, TimeOffReadDTO>();
+            CreateMap<TimeOffCreateDTO, TimeOff>();
         }
     }
 }

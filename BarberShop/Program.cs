@@ -3,6 +3,7 @@ using BarberShop.Configuration;
 using BarberShop.Data;
 using BarberShop.Handlers;
 using BarberShop.Services;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 using System.Text.Json.Serialization;
 
@@ -30,6 +31,7 @@ namespace BarberShop
             builder.Services.AddScoped<IHolidayService, HolidayService>();
             builder.Services.AddScoped<IAvailabilityService, AvailabilityService>();
             builder.Services.AddScoped<IAppointmentService, AppointmentService>();
+            builder.Services.AddScoped<ITimeOffService, TimeOffService>();
             builder.Services.AddSingleton(TimeProvider.System);
             builder.Services.AddAutoMapper(cfg => cfg.LicenseKey = builder.Configuration["AutoMapper:LicenseKey"], typeof(MapperConfig));
 
