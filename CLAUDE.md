@@ -201,7 +201,12 @@ Portfolio project: ASP.NET Core Web API (.NET 10, controllers) for booking appoi
   - `WorkingHoursController` (separate controller, route `api/v1/barbers/{barberId:guid}/working-hours`): GET all (200/404), GET `{id:guid}` (200/404), POST → `201 CreatedAtAction` with `new { barberId, id = wh.Id }` (201/400/404/409), PUT (200/400/404/409), DELETE → `204` (204/404).
   - Registered in Program.cs. Tested manually in Swagger.
 - **HolidayService: done** (see Holidays). Registered in Program.cs.
-- **Unit tests: HolidayService done (17/17 passing).**
+- **Unit tests: all services done (102/102 passing).** Coverage (coverlet, `dotnet test --collect:"XPlat Code Coverage"`): services 90.9%, project without generated code (Migrations, `obj`) 74.0%, whole project as reported 22.7%.
+  - Classes: `HolidayServiceTests` (17), `AvailabilityServiceTests` (14), `AppointmentServiceTests` (15), `TimeOffServiceTests` (11), `BarberServiceTests` (12), `CustomerServiceTests` (11), `TreatmentServiceTests` (9), `WorkingHoursServiceTests` (13). 100%: Availability, Holiday, Barber, Treatment, WorkingHours; Customer 96.7%, Appointment 88.1%, TimeOff 87.7%.
+  - `TestSupport.cs` (shared): `CreateContext()` (InMemory, unique name, `EnsureCreated` → seed), `CreateMapper()` (DI + `AddAutoMapper(typeof(MapperConfig))`, same profile as the API), `AddAppointment(...)` (direct insert, e.g. past appointments; Cancelled has no slots), `At(date, "HH:mm")`, `FixedTimeProvider` (own `TimeProvider` subclass, no NuGet package), `FakeEmailService` (records emails in `Sent`). Classes use `using static BarberShop.Tests.TestSupport;`.
+  - Fixed "now" in service tests: Monday 14/12/2026 10:00 Greek time (08:00 UTC). Shop-hours rules rely on the seed (Monday closed, Tuesday 08–18).
+  - Not unit-testable: `EmailService` (real SMTP), the `DbUpdateException` 2601 → 409 path (InMemory doesn't enforce unique indexes), controllers / `GlobalExceptionHandler` / `Program.cs` (would need integration tests with `WebApplicationFactory`).
+  - Stop the running API before `dotnet test`, or the build can't overwrite `BarberShop.exe` (MSB3027).
   - Project `BarberShop.Tests` (xUnit, net10.0) next to `BarberShop/`, added to `BarberShop.slnx`, references `BarberShop.csproj`. Package `Microsoft.EntityFrameworkCore.InMemory` 10.0.15 (test project only). Run with `dotnet test` or Test Explorer.
   - `HolidayServiceTests`:
     - `GetOrthodoxEaster_ReturnsCorrectDate` (`[Theory]`): 2024 → 5/5 (crosses April → May after +13), 2025 → 20/4, 2026 → 12/4, 2027 → 2/5.

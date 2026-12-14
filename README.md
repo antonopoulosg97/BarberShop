@@ -30,3 +30,5 @@ ASP.NET Core Web API (.NET 10) for booking appointments at a barbershop.
 
 ## Tests
 `dotnet test`
+
+102 xUnit tests cover the business rules of every service (slot calculation, booking, cancellations, time off, holidays, validation), using an in-memory database, a fixed clock and a fake email service. Line coverage of the services: ~91%.
