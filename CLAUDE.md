@@ -262,7 +262,7 @@ Portfolio project: ASP.NET Core Web API (.NET 10, controllers) for booking appoi
   - Slots have **no endpoints of their own**: created only by booking, deleted only by cancellation.
   - Step 1 can start now: TimeOffs and Slots tables exist but are empty, so at first all free slots within working hours are returned.
 - **Git:** repo initialised on `main`, remote `git@github.com:antonopoulosg97/BarberShop.git`. `.gitignore` excludes `.env`, `bin/`, `obj/`, `.vs/`, `*.user`, `*.suo`, `TestResults/`. `README.md` says the project is a work in progress, lists features as ✅ done / 🚧 in progress, and states that there is no login on purpose. Keep the README's feature list in sync as steps are finished.
-  - Commits on `main`: `Initial commit`, booking (step 2), cancel/complete/day lists (step 3), names in appointment responses + time off (step 4), strict OpenAPI numbers + time off tested, emails (step 5). Not pushed yet.
+  - Commits on `main`: `Initial commit`, booking (step 2), cancel/complete/day lists (step 3), names in appointment responses + time off (step 4), strict OpenAPI numbers + time off tested, emails (step 5), README final. Pushed to `origin/main` (2026-12-14); `main` tracks `origin/main`.
 
 ## Open questions
 
