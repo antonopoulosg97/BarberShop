@@ -1,7 +1,5 @@
 # BarberShop – Booking API
 
-> 🚧 **Work in progress.** The project is under active development; some features below are not implemented yet.
-
 ASP.NET Core Web API (.NET 10) for booking appointments at a barbershop.
 
 ## Features
@@ -21,6 +19,7 @@ ASP.NET Core Web API (.NET 10) for booking appointments at a barbershop.
 - Controller → Service → DbContext (no repository layer: the DbContext is already a Unit of Work).
 - Soft delete for barbers, customers and treatments; automatic audit fields (`CreatedAt`, `UpdatedAt`).
 - Errors returned as `ProblemDetails` through a global exception handler.
+- The API connects with a least-privilege database user (read/write only); migrations run separately with an admin account.
 
 ## Running locally
 1. Copy `.env.example` to `.env` and set a password.
