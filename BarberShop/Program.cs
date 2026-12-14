@@ -33,6 +33,7 @@ namespace BarberShop
             builder.Services.AddScoped<IAvailabilityService, AvailabilityService>();
             builder.Services.AddScoped<IAppointmentService, AppointmentService>();
             builder.Services.AddScoped<ITimeOffService, TimeOffService>();
+            builder.Services.AddScoped<IEmailService, EmailService>();
             builder.Services.AddSingleton(TimeProvider.System);
             builder.Services.AddAutoMapper(cfg => cfg.LicenseKey = builder.Configuration["AutoMapper:LicenseKey"], typeof(MapperConfig));
 
@@ -42,6 +43,10 @@ namespace BarberShop
             builder.Services.AddProblemDetails();
             builder.Services.AddOptions<BookingOptions>()
             .Bind(builder.Configuration.GetSection("Booking"))
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+            builder.Services.AddOptions<EmailOptions>()
+            .Bind(builder.Configuration.GetSection("Email"))
             .ValidateDataAnnotations()
             .ValidateOnStart();
 

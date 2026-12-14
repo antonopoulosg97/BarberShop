@@ -7,6 +7,7 @@ using BarberShop.Exceptions;
 using BarberShop.Models;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using System.Globalization;
 
 namespace BarberShop.Services
 {
@@ -16,13 +17,15 @@ namespace BarberShop.Services
         private readonly BarberContext _context;
         private readonly IAvailabilityService _availabilityService;
         private readonly TimeProvider _timeProvider;
+        private readonly IEmailService _emailService;
 
-        public AppointmentService(IMapper mapper, BarberContext context, IAvailabilityService availabilityService, TimeProvider timeProvider)
+        public AppointmentService(IMapper mapper, BarberContext context, IAvailabilityService availabilityService, TimeProvider timeProvider, IEmailService emailService)
         {
             _mapper = mapper;
             _context = context;
             _availabilityService = availabilityService;
             _timeProvider = timeProvider;
+            _emailService = emailService;
         }
 
         public async Task<AppointmentReadDTO> CancelAsync(Guid id)
@@ -48,6 +51,8 @@ namespace BarberShop.Services
             appointment.Status = AppointmentStatus.Cancelled;
             _context.Slots.RemoveRange(appointment.Slots);
             await _context.SaveChangesAsync();
+
+            await SendCancellationEmailAsync(appointment);
 
             return _mapper.Map<AppointmentReadDTO>(appointment);
         }
@@ -123,6 +128,8 @@ namespace BarberShop.Services
             await _context.Entry(appointment).Reference(a => a.Customer).LoadAsync();
             await _context.Entry(appointment).Reference(a => a.Treatment).LoadAsync();
 
+            await SendConfirmationEmailAsync(appointment);
+
             return _mapper.Map<AppointmentReadDTO>(appointment);
         }
 
@@ -188,7 +195,51 @@ namespace BarberShop.Services
                 throw new EntityNotFoundException("Barber", $"Barber with id {barberId} was not found.");
         }
 
-       
+
+        private async Task SendConfirmationEmailAsync(Appointment appointment)
+        {
+            var body = $"""
+                Hello {appointment.Customer.Firstname},
+
+                Your appointment has been confirmed.
+
+                Treatment: {appointment.Treatment.Name}
+                Barber: {appointment.Barber.Firstname} {appointment.Barber.Lastname}
+                Date: {appointment.Start.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)}
+                Time: {appointment.Start.ToString("HH:mm", CultureInfo.InvariantCulture)}
+
+                Thank you,
+                BarberShop
+                """;
+
+            await _emailService.SendAsync(
+                appointment.Customer.Email,
+                $"{appointment.Customer.Firstname} {appointment.Customer.Lastname}",
+                "Appointment confirmation",
+                body);
+        }
+
+        private async Task SendCancellationEmailAsync(Appointment appointment)
+        {
+            var body = $"""
+                Hello {appointment.Customer.Firstname},
+
+                Your appointment has been cancelled.
+
+                Treatment: {appointment.Treatment.Name}
+                Barber: {appointment.Barber.Firstname} {appointment.Barber.Lastname}
+                Date: {appointment.Start.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)}
+                Time: {appointment.Start.ToString("HH:mm", CultureInfo.InvariantCulture)}
+
+                BarberShop
+                """;
+
+            await _emailService.SendAsync(
+                appointment.Customer.Email,
+                $"{appointment.Customer.Firstname} {appointment.Customer.Lastname}",
+                "Appointment cancelled",
+                body);
+        }
 
     }
 }

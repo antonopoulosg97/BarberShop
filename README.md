@@ -11,7 +11,7 @@ ASP.NET Core Web API (.NET 10) for booking appointments at a barbershop.
 - Appointment booking without double bookings (enforced by a unique index) ✅
 - Appointment cancellation / completion ✅
 - Barber time off (cancels affected appointments) ✅
-- Confirmation / cancellation emails 🚧
+- Confirmation / cancellation emails (MailKit, tested with Mailtrap) ✅
 
 ## Tech stack
 .NET 10 · ASP.NET Core (controllers) · EF Core 10 · SQL Server 2022 (Docker) · AutoMapper · Swagger UI · xUnit
@@ -26,7 +26,7 @@ ASP.NET Core Web API (.NET 10) for booking appointments at a barbershop.
 1. Copy `.env.example` to `.env` and set a password.
 2. Start the database: `docker compose up -d`
 3. Apply migrations (as `sa`): `dotnet ef database update --connection "<sa connection string>"`
-4. Set the API's connection string in User Secrets (`ConnectionStrings:DefaultConnection`) and the AutoMapper license key (`AutoMapper:LicenseKey`).
+4. Set the API's connection string in User Secrets (`ConnectionStrings:DefaultConnection`) the AutoMapper license key (`AutoMapper:LicenseKey`) and the SMTP credentials (`Email:Username`, `Email:Password`, e.g. a Mailtrap sandbox inbox).
 5. Run the API and open `/swagger`.
 
 ## Tests

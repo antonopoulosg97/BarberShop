@@ -57,7 +57,7 @@ Portfolio project: ASP.NET Core Web API (.NET 10, controllers) for booking appoi
   - **No** Global Query Filter (because of the required relationships from Appointment). Explicit `.Where(x => !x.IsDeleted)` where needed.
 - **Treatments:** one treatment per appointment. Combinations are separate package treatments.
 - **Working hours:** fixed weekly schedule per barber (DayOfWeek), within ShopHours. Closed day = no row.
-- **Deleting or shortening working hours** (user's decision): the barber's future Booked appointments on that weekday that fall outside the new hours are cancelled (Status = Cancelled, slots deleted), in the same `SaveChanges` as the working-hours change. Emails after the save. Reuses the "cancel and notify" logic, like TimeOff. Implemented in `WorkingHoursService` after step 3 (cancel).
+- **Deleting or changing working hours** (user's decision, 2026-12-14): existing appointments are **never** cancelled; they are kept and honoured. Only new bookings follow the new hours (availability reads the current `WorkingHours`). Kept appointments keep their slots, so no double booking. To remove one, the boss cancels it individually (`POST /appointments/{id}/cancel`). `WorkingHoursService` stays plain CRUD (no `TimeProvider`).
 - **ShopHours (seed):** Tuesday–Friday alternating 8–18 / 10–20, Saturday 8–16, Sunday 8–14, Monday closed.
 
 ## API architecture
@@ -120,8 +120,10 @@ Portfolio project: ASP.NET Core Web API (.NET 10, controllers) for booking appoi
 ## Settings (appsettings, Options pattern)
 
 ```json
-"Booking": { "MaxDaysAhead": 14, "MinMinutesAhead": 30 }
+"Booking": { "MaxDaysAhead": 14, "MinMinutesAhead": 30 },
+"Email": { "Host": "sandbox.smtp.mailtrap.io", "Port": 587, "FromAddress": "no-reply@barbershop.test", "FromName": "BarberShop" }
 ```
+- `Email:Username` / `Email:Password` are in User Secrets (class `Configuration/EmailOptions`, see step 5).
 - Class `Configuration/BookingOptions`: properties `MaxDaysAhead`, `MinMinutesAhead` (from appsettings, via `IOptions<BookingOptions>`) and the constant `const int SlotMinutes = 15` (not read from appsettings, binding ignores `const`).
 - Registered with `AddOptions<BookingOptions>().Bind(...).ValidateDataAnnotations().ValidateOnStart()` and `[Range]` on the properties (fail fast).
 - `appsettings.Development.json` contains only what differs (e.g. `MinMinutesAhead: 0`).
@@ -147,7 +149,7 @@ Portfolio project: ASP.NET Core Web API (.NET 10, controllers) for booking appoi
 ## Implementation status
 
 - Models, DbContext (constraints, seed, auditing, soft delete) and migrations `InitialCreate`, `AddAppointmentStartEnd`, `AddTimeOffIsDeleted`: **done and applied**.
-- Program.cs: `AddDbContext` (SqlServer), `AddScoped<ITreatmentService, TreatmentService>()`, `AddScoped<IBarberService, BarberService>()`, `AddScoped<ICustomerService, CustomerService>()`, `AddScoped<IWorkingHoursService, WorkingHoursService>()`, `AddScoped<IHolidayService, HolidayService>()`, `AddScoped<IAvailabilityService, AvailabilityService>()`, `AddScoped<IAppointmentService, AppointmentService>()`, `AddScoped<ITimeOffService, TimeOffService>()`, `AddSingleton(TimeProvider.System)`, `AddControllers().AddJsonOptions(JsonStringEnumConverter)` + `ConfigureHttpJsonOptions(JsonStringEnumConverter)` + `ConfigureHttpJsonOptions(NumberHandling = Strict)`, `AddAutoMapper(cfg => cfg.LicenseKey = builder.Configuration["AutoMapper:LicenseKey"], typeof(MapperConfig))`, `AddExceptionHandler<GlobalExceptionHandler>`, `AddProblemDetails` (before `Build()`), `AddOptions<BookingOptions>().Bind().ValidateDataAnnotations().ValidateOnStart()`, `UseExceptionHandler()`, `MapOpenApi()` + `UseSwaggerUI` (`/swagger`, Development only).
+- Program.cs: `AddDbContext` (SqlServer), `AddScoped<ITreatmentService, TreatmentService>()`, `AddScoped<IBarberService, BarberService>()`, `AddScoped<ICustomerService, CustomerService>()`, `AddScoped<IWorkingHoursService, WorkingHoursService>()`, `AddScoped<IHolidayService, HolidayService>()`, `AddScoped<IAvailabilityService, AvailabilityService>()`, `AddScoped<IAppointmentService, AppointmentService>()`, `AddScoped<ITimeOffService, TimeOffService>()`, `AddScoped<IEmailService, EmailService>()`, `AddSingleton(TimeProvider.System)`, `AddControllers().AddJsonOptions(JsonStringEnumConverter)` + `ConfigureHttpJsonOptions(JsonStringEnumConverter)` + `ConfigureHttpJsonOptions(NumberHandling = Strict)`, `AddAutoMapper(cfg => cfg.LicenseKey = builder.Configuration["AutoMapper:LicenseKey"], typeof(MapperConfig))`, `AddExceptionHandler<GlobalExceptionHandler>`, `AddProblemDetails` (before `Build()`), `AddOptions<BookingOptions>().Bind().ValidateDataAnnotations().ValidateOnStart()` (same for `EmailOptions`), `UseExceptionHandler()`, `MapOpenApi()` + `UseSwaggerUI` (`/swagger`, Development only).
 - Exceptions and GlobalExceptionHandler: done.
 - `BookingOptions`: `const int SlotMinutes = 15` plus `MaxDaysAhead`, `MinMinutesAhead` (`[Range]`). `appsettings.json` without `SlotMinutes`.
 - AutoMapper 17: profile `Configuration/MapperConfig` (`Treatment → TreatmentReadDTO`, `TreatmentUpsertDTO → Treatment`, `Barber → BarberReadDTO`, `BarberUpsertDTO → Barber`, `Customer → CustomerReadDTO`, `CustomerUpsertDTO → Customer`, `WorkingHours → WorkingHoursReadDTO`, `WorkingHoursUpsertDTO → WorkingHours`, `Appointment → AppointmentReadDTO`, `AppointmentCreateDTO → Appointment`, `TimeOff → TimeOffReadDTO`, `TimeOffCreateDTO → TimeOff`). Flattening (`BarberLastname` → `Barber.Lastname`) only works when the navigation is loaded (`Include`, or explicit loading after an insert). Community license key in User Secrets (`AutoMapper:LicenseKey`), read in Program.cs. In Docker: `AutoMapper__LicenseKey` environment variable.
@@ -242,7 +244,6 @@ Portfolio project: ASP.NET Core Web API (.NET 10, controllers) for booking appoi
      - `GetByDateAsync(date)`: the whole shop's appointments for one day, all statuses, sorted by `Start` then `BarberId`. No 404 check (no id to validate), so `200 []` means no appointments.
      - Day filter: half-open range on `Start` (`>= date 00:00`, `< next day 00:00`), computed before the query (sargable). `AsNoTracking` + `Include` of the three navigations (names).
      - `AppointmentsController`: `GET ?date=` (200/400), `GET /api/v1/barbers/{barberId:guid}/appointments?date=` (200/400/404, **absolute route** with leading `/`, kept in `AppointmentsController` so all `IAppointmentService` actions stay together), `POST {id:guid}/cancel` and `/complete` (200/404/409, no 400: no body/query). `date` is `[FromQuery, BindRequired]`.
-     - Notify (email) after cancel waits for step 5 (`IEmailService`).
   4. **TimeOff: done.** Tested manually in Swagger (CRUD, 400/404/409 cases, `Location` header, cancellation of `Booked` appointments only, availability `[]` during the time off and free again after delete).
      - DTOs `TimeOffCreateDTO` (`required` StartDate/EndDate, `Reason` ≤ 200) and `TimeOffReadDTO` (Id, StartDate, EndDate, Reason, BarberId, BarberFirstname, BarberLastname).
      - `ITimeOffService` / `TimeOffService` (DI: `IMapper`, `BarberContext`): `CreateAsync`, `DeleteAsync`, `GetByIdAsync`, `GetByBarberAsync`, `GetAllAsync(year, sortBy)`. Every barber-scoped method runs `EnsureBarberExistsAsync` first and filters by both `Id` and `BarberId`.
@@ -250,13 +251,18 @@ Portfolio project: ASP.NET Core Web API (.NET 10, controllers) for booking appoi
      - `GetAllAsync`: base `IQueryable`, then a `switch` expression returning `IOrderedQueryable<TimeOff>` (sort keys have different types, `DateOnly` vs `string`, so no single `keySelector`), then `ThenBy(Id)`.
      - `AvailabilityService` time-off check now has `!t.IsDeleted`.
      - `TimeOffsController`: `GET` (200/404), `GET {id:guid}` (200/404), `GET /api/v1/time-offs?year=&sortBy=` (200/400), `POST` → `201 CreatedAtAction` (201/400/404/409), `DELETE {id:guid}` → `204` (204/404). Registered in Program.cs.
-     - Emails for cancelled future appointments wait for step 5.
-     - Not done yet: "cancel" logic is duplicated (`CancelAsync` and `TimeOffService.CreateAsync` both set `Cancelled` + `RemoveRange`); emails will decide whether it becomes shared.
-  5. **Emails**.
+     - "Cancel" logic stays duplicated on purpose (`CancelAsync` and `TimeOffService.CreateAsync` both set `Cancelled` + `RemoveRange`): each place has its own email and rules, and a shared method would be an extra abstraction for two lines. Working hours don't cancel (see Design decisions).
+  5. **Emails: done.** Tested with Mailtrap. Text in English, plain text.
+     - `Configuration/EmailOptions` (`Host`, `Port`, `Username`, `Password`, `FromAddress`, `FromName`, `[Required]`/`[Range]`/`[EmailAddress]`, `= null!`), registered like `BookingOptions` (`ValidateOnStart`). Host/port/from in `appsettings.json` (`"Email"`), username/password in User Secrets (`Email:Username`, `Email:Password`).
+     - `IEmailService.SendAsync(toAddress, toName, subject, body)` / `EmailService` (MailKit **5.1**): `MimeMessage` → `SmtpClient` Connect (`StartTls`, 587) / Authenticate / `SendAsync(new SendRequest(message))` / Disconnect. MailKit 5 takes an `ISendRequest`, not a `MimeMessage` (MailKit 4 has vulnerabilities, so not used).
+     - Failure: caught in `EmailService`, `LogError`, not rethrown. The booking/cancellation is already saved; an email failure never fails the request.
+     - Always sent **after** `SaveChangesAsync`. Texts are built in the calling service (private `Send...EmailAsync(Appointment)`), with `$"""` raw strings and `dd/MM/yyyy` / `HH:mm` + `InvariantCulture`.
+     - `AppointmentService`: confirmation in `CreateAsync`, cancellation in `CancelAsync`. `TimeOffService` (now also takes `IEmailService`, `TimeProvider`; query also `Include`s Customer/Barber/Treatment): "barber unavailable" email only for cancelled appointments with `Start > greekNow`. No email on complete or on working-hours changes.
+     - Known trade-off: emails are sent inside the request (the client waits). Production would use a background queue.
   - Slots have **no endpoints of their own**: created only by booking, deleted only by cancellation.
   - Step 1 can start now: TimeOffs and Slots tables exist but are empty, so at first all free slots within working hours are returned.
 - **Git:** repo initialised on `main`, remote `git@github.com:antonopoulosg97/BarberShop.git`. `.gitignore` excludes `.env`, `bin/`, `obj/`, `.vs/`, `*.user`, `*.suo`, `TestResults/`. `README.md` says the project is a work in progress, lists features as ✅ done / 🚧 in progress, and states that there is no login on purpose. Keep the README's feature list in sync as steps are finished.
-  - Commits on `main`: `Initial commit`, booking (step 2), cancel/complete/day lists (step 3), names in appointment responses + time off (step 4), strict OpenAPI numbers + time off tested. Not pushed yet.
+  - Commits on `main`: `Initial commit`, booking (step 2), cancel/complete/day lists (step 3), names in appointment responses + time off (step 4), strict OpenAPI numbers + time off tested, emails (step 5). Not pushed yet.
 
 ## Open questions
 

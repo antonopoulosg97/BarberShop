@@ -5,6 +5,7 @@ using BarberShop.Enums;
 using BarberShop.Exceptions;
 using BarberShop.Models;
 using Microsoft.EntityFrameworkCore;
+using System.Globalization;
 
 namespace BarberShop.Services
 {
@@ -13,11 +14,15 @@ namespace BarberShop.Services
 
         private readonly IMapper _mapper;
         private readonly BarberContext _context;
+        private readonly IEmailService _emailService;
+        private readonly TimeProvider _timeProvider;
 
-        public TimeOffService(IMapper mapper, BarberContext context)
+        public TimeOffService(IMapper mapper, BarberContext context, IEmailService emailService, TimeProvider timeProvider)
         {
             _mapper = mapper;
             _context = context;
+            _emailService = emailService;
+            _timeProvider = timeProvider;
         }
         public async Task<TimeOffReadDTO> CreateAsync(Guid barberId, TimeOffCreateDTO dto)
         {
@@ -36,6 +41,9 @@ namespace BarberShop.Services
 
             var appointments = await _context.Appointments
                     .Include(a => a.Slots)
+                    .Include(a => a.Customer)
+                    .Include(a => a.Barber)
+                    .Include(a => a.Treatment)
                     .Where(a => a.BarberId == barberId
                     && a.Status == AppointmentStatus.Booked
                     && a.Start >= rangeStart && a.Start < rangeEnd )
@@ -53,6 +61,14 @@ namespace BarberShop.Services
 
             _context.TimeOffs.Add(timeOff);
             await _context.SaveChangesAsync();
+
+            var athens = TimeZoneInfo.FindSystemTimeZoneById("Europe/Athens");
+            var greekNow = TimeZoneInfo.ConvertTime(_timeProvider.GetUtcNow(), athens).DateTime;
+
+            foreach (var appointment in appointments.Where(a => a.Start > greekNow))
+            {
+                await SendTimeOffCancellationEmailAsync(appointment);
+            }
 
             await _context.Entry(timeOff).Reference(t => t.Barber).LoadAsync();
 
@@ -124,6 +140,30 @@ namespace BarberShop.Services
         {
             if (!await _context.Barbers.AnyAsync(b => b.Id == barberId && !b.IsDeleted))
                 throw new EntityNotFoundException("Barber", $"Barber with id {barberId} was not found.");
+        }
+
+        private async Task SendTimeOffCancellationEmailAsync(Appointment appointment)
+        {
+            var body = $"""
+                Hello {appointment.Customer.Firstname},
+
+                Unfortunately, your appointment has been cancelled because the barber is unavailable that day.
+                You are welcome to book a new appointment for another day or with another barber.
+
+                Treatment: {appointment.Treatment.Name}
+                Barber: {appointment.Barber.Firstname} {appointment.Barber.Lastname}
+                Date: {appointment.Start.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)}
+                Time: {appointment.Start.ToString("HH:mm", CultureInfo.InvariantCulture)}
+
+                We apologise for the inconvenience.
+                BarberShop
+                """;
+
+            await _emailService.SendAsync(
+                appointment.Customer.Email,
+                $"{appointment.Customer.Firstname} {appointment.Customer.Lastname}",
+                "Appointment cancelled",
+                body);
         }
     }
 }
