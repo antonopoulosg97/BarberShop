@@ -54,7 +54,6 @@ namespace BarberShop.Controllers
         {
             var timeOff = await _timeOffService.CreateAsync(barberId, dto);
             return CreatedAtAction(nameof(GetTimeOffById), new { barberId, id = timeOff.Id }, timeOff);
-
         }
 
         [HttpDelete("{id:guid}")]
@@ -65,7 +64,5 @@ namespace BarberShop.Controllers
             await _timeOffService.DeleteAsync(barberId, id);
             return NoContent();
         }
-
-
     }
 }
